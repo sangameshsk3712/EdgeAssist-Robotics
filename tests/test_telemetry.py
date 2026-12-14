@@ -17,6 +17,10 @@ class ObservationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Observation(1_000, True, (1.1, 0.4), "center")
 
+    def test_rejects_fractional_timestamp(self):
+        with self.assertRaises(ValueError):
+            Observation(1.5, False, None, "unknown")
+
     def test_rejects_non_loopback_destination(self):
         with self.assertRaises(ValueError):
             send_loopback(Observation(1_000, False, None, "unknown"), host="192.0.2.1")
