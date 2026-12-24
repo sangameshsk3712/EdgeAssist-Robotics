@@ -1,11 +1,17 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 from edgeassist.gaze import (
+    CalibrationSample,
     GazeDwellFilter,
+    GazeCalibration,
     classify_gaze,
     compensate_gaze_x,
     compute_binocular_metrics,
+    fit_calibration_csv,
+    run_camera,
 )
 
 
@@ -50,6 +56,71 @@ class GazeTests(unittest.TestCase):
     def test_zero_dwell_confirms_immediately(self):
         tracker = GazeDwellFilter(dwell_seconds=0)
         self.assertEqual(tracker.update("center", 1.0), "center")
+
+    def test_fits_profile_from_varied_target_and_head_pose_samples(self):
+        samples = []
+        for target_x in (0.2, 0.5, 0.8):
+            for yaw in (-15.0, 0.0, 15.0):
+                raw_x = (target_x - 0.1 + 0.002 * yaw) / 0.8
+                samples.append(CalibrationSample(target_x, raw_x, yaw))
+
+        profile = GazeCalibration.fit(samples)
+        self.assertAlmostEqual(profile.intercept, 0.1)
+        self.assertAlmostEqual(profile.gaze_gain, 0.8)
+        self.assertAlmostEqual(profile.yaw_gain, -0.002)
+        self.assertAlmostEqual(profile.left_threshold, 0.35)
+        self.assertAlmostEqual(profile.right_threshold, 0.65)
+        self.assertLess(profile.rmse, 1e-8)
+        self.assertLess(profile.validation_rmse, 1e-8)
+        self.assertAlmostEqual(profile.apply(samples[0].raw_gaze_x, samples[0].yaw_degrees), 0.2)
+
+    def test_validation_error_exposes_a_calibration_outlier(self):
+        samples = []
+        for target_x in (0.2, 0.5, 0.8):
+            for yaw in (-15.0, 0.0, 15.0):
+                raw_x = (target_x - 0.1 + 0.002 * yaw) / 0.8
+                if target_x == 0.5 and yaw == 0.0:
+                    raw_x += 0.08
+                samples.append(CalibrationSample(target_x, raw_x, yaw))
+
+        profile = GazeCalibration.fit(samples)
+        self.assertGreater(profile.validation_rmse, profile.rmse)
+
+    def test_rejects_calibration_without_head_pose_variation(self):
+        samples = [
+            CalibrationSample(target_x, raw_x, 0.0)
+            for target_x, raw_values in (
+                (0.2, (0.19, 0.2, 0.21)),
+                (0.5, (0.49, 0.5, 0.51)),
+                (0.8, (0.79, 0.8, 0.81)),
+            )
+            for raw_x in raw_values
+        ]
+        with self.assertRaisesRegex(ValueError, "variation"):
+            GazeCalibration.fit(samples)
+
+    def test_profile_round_trip_and_csv_fit(self):
+        with TemporaryDirectory() as directory:
+            csv_path = Path(directory) / "samples.csv"
+            profile_path = Path(directory) / "profile.json"
+            csv_path.write_text(
+                "target_x,raw_gaze_x,yaw_degrees\n"
+                + "".join(
+                    f"{target},{(target - 0.1 + 0.002 * yaw) / 0.8},{yaw}\n"
+                    for target in (0.2, 0.5, 0.8)
+                    for yaw in (-15, 0, 15)
+                ),
+                encoding="utf-8",
+            )
+            profile = fit_calibration_csv(csv_path)
+            profile.save(profile_path)
+            self.assertEqual(GazeCalibration.load(profile_path), profile)
+
+    def test_camera_rejects_colliding_sample_and_log_paths(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "measurements.csv"
+            with self.assertRaisesRegex(ValueError, "different files"):
+                run_camera(log_file=path, calibration_samples_file=path)
 
 
 if __name__ == "__main__":
