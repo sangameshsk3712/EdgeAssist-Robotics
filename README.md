@@ -26,6 +26,23 @@ observation = Observation(
 send_loopback(observation)
 ```
 
+## Head-pose-compensated gaze demo
+
+The optional webcam demo estimates head yaw/pitch, normalizes both iris positions
+in the same image direction, applies a configurable linear yaw correction, and
+logs gaze observations to CSV. It requires OpenCV, MediaPipe, and NumPy:
+
+```bash
+python -m pip install opencv-python mediapipe numpy
+python -m edgeassist.gaze
+```
+
+The yaw gain, gaze thresholds, and camera matrix are starting assumptions and
+require camera-specific calibration; this demo is not a validated gaze tracker.
+`left` and `right` are image-relative labels. The demo only displays and logs
+`left`, `center`, `right`, or `unknown`; it sends no UDP packets and does not
+issue movement or actuator commands.
+
 Run the standard-library tests with:
 
 ```bash
