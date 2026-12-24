@@ -6,7 +6,7 @@ A low-cost assistive-robotics research prototype bringing together ideas from th
 
 ## Current scope
 
-The earlier repositories contain separate YOLOv8 person-detection and MediaPipe Face Mesh eye-landmark experiments. They are not yet integrated here. This initial consolidation provides a validated observation-message format and a loopback-only UDP telemetry helper as a safe boundary for future bench work. The repository includes no personal or patient records; running the optional gaze demo can create local gaze/yaw measurements in user-selected output files, which are never transmitted.
+This repository combines the earlier YOLOv8 person-detection and MediaPipe Face Mesh gaze experiments as observation-only bench modules. The unified runner sends validated observations to loopback UDP only. The repository includes no personal or patient records; local runs may create gaze/yaw and detection CSV measurements, which are never transmitted as files.
 
 The `₹10,000` figure is a design target from the source experiments, not a verified bill of materials for an integrated system. Detection accuracy, gaze calibration, latency, reliability, accessibility, and safety have not been independently evaluated.
 
@@ -26,14 +26,21 @@ observation = Observation(
 send_loopback(observation)
 ```
 
-## Head-pose-compensated gaze demo
+## Install and run
 
-The optional webcam demo estimates head yaw/pitch, normalizes both iris positions
-in the same image direction, applies a configurable linear yaw correction, and
-logs gaze observations to CSV. It requires OpenCV, MediaPipe, and NumPy:
+Use Python 3.10-3.12. Install the pinned runtime dependencies:
 
 ```bash
-python -m pip install opencv-python mediapipe numpy
+python -m pip install -r requirements.txt
+```
+
+The runner works with CPU inference; on some platforms, the standard PyTorch
+wheels may also install unused accelerator libraries.
+
+The standalone gaze demo estimates head yaw/pitch, applies the optional
+per-camera calibration, and logs gaze observations locally:
+
+```bash
 python -m edgeassist.gaze
 ```
 
@@ -71,17 +78,33 @@ sample count, and fit errors, not the raw calibration samples. Calibration
 remains experimental and does not establish accuracy or safety for
 assistive-device control.
 
+## Unified bench runner
+
+The bench runner combines YOLO person detection and gaze estimation, logs
+latency/FPS and detector confidence, and emits an `Observation` datagram to
+`127.0.0.1:5050` at 10 Hz:
+
+```bash
+python -m edgeassist.main
+```
+
+Use `--help` to select the camera, model, confidence threshold, log path, UDP
+port/rate, or calibration profile. The YOLO model weights are downloaded by
+Ultralytics on first use. The `caregiver_present` field currently reflects
+visible `person` detection; YOLO does not identify whether that person is
+actually a caregiver. No movement commands or actuator interfaces are present.
+
 Run the standard-library tests with:
 
 ```bash
 python -m unittest discover -s tests
 ```
 
-## Planned work
+## Evaluation status
 
-- Integrate YOLOv8 caregiver detection and MediaPipe Face Mesh gaze estimation as observation-only modules.
-- Validate calibration, data handling, latency measurement, and failure cases.
-- Evaluate only in a controlled bench environment before considering any real-world use.
+Calibration, data handling, latency measurement, and failure cases still need
+independent evaluation in a controlled bench environment before considering any
+real-world use.
 
 Any future actuator interface would require a separately reviewed safety architecture, independent validation, and appropriate professional oversight; it is intentionally out of scope here.
 
