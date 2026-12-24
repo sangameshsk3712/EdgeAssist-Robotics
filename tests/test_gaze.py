@@ -71,7 +71,20 @@ class GazeTests(unittest.TestCase):
         self.assertAlmostEqual(profile.left_threshold, 0.35)
         self.assertAlmostEqual(profile.right_threshold, 0.65)
         self.assertLess(profile.rmse, 1e-8)
+        self.assertLess(profile.validation_rmse, 1e-8)
         self.assertAlmostEqual(profile.apply(samples[0].raw_gaze_x, samples[0].yaw_degrees), 0.2)
+
+    def test_validation_error_exposes_a_calibration_outlier(self):
+        samples = []
+        for target_x in (0.2, 0.5, 0.8):
+            for yaw in (-15.0, 0.0, 15.0):
+                raw_x = (target_x - 0.1 + 0.002 * yaw) / 0.8
+                if target_x == 0.5 and yaw == 0.0:
+                    raw_x += 0.08
+                samples.append(CalibrationSample(target_x, raw_x, yaw))
+
+        profile = GazeCalibration.fit(samples)
+        self.assertGreater(profile.validation_rmse, profile.rmse)
 
     def test_rejects_calibration_without_head_pose_variation(self):
         samples = [

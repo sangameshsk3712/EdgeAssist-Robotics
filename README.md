@@ -65,9 +65,11 @@ python -m edgeassist.gaze --calibration-profile gaze_calibration.json
 
 The fit requires samples across all three targets and enough variation in both
 gaze and head pose; it reports an error rather than saving an underdetermined
-profile. The profile stores coefficients, thresholds, sample count, and fit
-error, not the raw calibration samples. Calibration remains experimental and
-does not establish accuracy or safety for assistive-device control.
+profile. It reports both training RMSE and leave-one-out validation RMSE so
+poor generalization is visible. The profile stores coefficients, thresholds,
+sample count, and fit errors, not the raw calibration samples. Calibration
+remains experimental and does not establish accuracy or safety for
+assistive-device control.
 
 Run the standard-library tests with:
 

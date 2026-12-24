@@ -27,7 +27,7 @@ EYE_SPECS = (
     (468, 33, 133, 160, 144, 158, 153),
     (473, 362, 263, 387, 373, 385, 380),
 )
-CALIBRATION_TYPE = "edgeassist.gaze-calibration.v1"
+CALIBRATION_TYPE = "edgeassist.gaze-calibration.v2"
 CALIBRATION_TARGETS = {ord("1"): 0.2, ord("2"): 0.5, ord("3"): 0.8}
 
 
@@ -67,6 +67,7 @@ class GazeCalibration:
     left_threshold: float
     right_threshold: float
     rmse: float
+    validation_rmse: float
     sample_count: int
 
     def __post_init__(self) -> None:
@@ -77,6 +78,7 @@ class GazeCalibration:
             self.left_threshold,
             self.right_threshold,
             self.rmse,
+            self.validation_rmse,
         )
         if not all(_is_finite_number(value) for value in values):
             raise ValueError("calibration values must be finite")
@@ -84,6 +86,7 @@ class GazeCalibration:
             raise ValueError("calibration thresholds must be normalized and ordered")
         if (
             self.rmse < 0.0
+            or self.validation_rmse < 0.0
             or isinstance(self.sample_count, bool)
             or not isinstance(self.sample_count, int)
             or self.sample_count < 9
@@ -100,34 +103,25 @@ class GazeCalibration:
         if any(sum(sample.target_x == target for sample in samples) < 3 for target in target_positions):
             raise ValueError("at least 3 samples are required for each target position")
 
-        yaw_scale = 30.0
-        normal = [[0.0] * 3 for _ in range(3)]
-        rhs = [0.0] * 3
-        for sample in samples:
-            features = (1.0, sample.raw_gaze_x, sample.yaw_degrees / yaw_scale)
-            for row in range(3):
-                rhs[row] += features[row] * sample.target_x
-                for column in range(3):
-                    normal[row][column] += features[row] * features[column]
-
-        intercept, gaze_gain, scaled_yaw_gain = _solve_3x3(normal, rhs)
-        predictions = [
-            intercept + gaze_gain * sample.raw_gaze_x + scaled_yaw_gain * (sample.yaw_degrees / yaw_scale)
-            for sample in samples
-        ]
-        rmse = math.sqrt(
-            sum((prediction - sample.target_x) ** 2 for prediction, sample in zip(predictions, samples))
-            / len(samples)
-        )
+        coefficients = _fit_linear_model(samples)
+        rmse = _root_mean_square_error(samples, coefficients)
+        validation_squared_error = 0.0
+        for index, sample in enumerate(samples):
+            training_samples = samples[:index] + samples[index + 1 :]
+            validation_coefficients = _fit_linear_model(training_samples)
+            prediction = _predict_target(sample, validation_coefficients)
+            validation_squared_error += (prediction - sample.target_x) ** 2
+        validation_rmse = math.sqrt(validation_squared_error / len(samples))
         left_threshold = (target_positions[0] + target_positions[1]) / 2.0
         right_threshold = (target_positions[1] + target_positions[2]) / 2.0
         return cls(
-            intercept=intercept,
-            gaze_gain=gaze_gain,
-            yaw_gain=scaled_yaw_gain / yaw_scale,
+            intercept=coefficients[0],
+            gaze_gain=coefficients[1],
+            yaw_gain=coefficients[2] / 30.0,
             left_threshold=left_threshold,
             right_threshold=right_threshold,
             rmse=rmse,
+            validation_rmse=validation_rmse,
             sample_count=len(samples),
         )
 
@@ -148,6 +142,7 @@ class GazeCalibration:
             "left_threshold": self.left_threshold,
             "right_threshold": self.right_threshold,
             "rmse": self.rmse,
+            "validation_rmse": self.validation_rmse,
             "sample_count": self.sample_count,
         }
         Path(path).write_text(
@@ -161,7 +156,7 @@ class GazeCalibration:
             raise ValueError("unsupported gaze calibration profile")
         required_fields = {
             "intercept", "gaze_gain", "yaw_gain", "left_threshold",
-            "right_threshold", "rmse", "sample_count",
+            "right_threshold", "rmse", "validation_rmse", "sample_count",
         }
         if not required_fields.issubset(payload):
             raise ValueError("gaze calibration profile is missing required fields")
@@ -172,8 +167,42 @@ class GazeCalibration:
             left_threshold=payload["left_threshold"],
             right_threshold=payload["right_threshold"],
             rmse=payload["rmse"],
+            validation_rmse=payload["validation_rmse"],
             sample_count=payload["sample_count"],
         )
+
+
+def _fit_linear_model(samples: Sequence[CalibrationSample]) -> tuple[float, float, float]:
+    normal = [[0.0] * 3 for _ in range(3)]
+    rhs = [0.0] * 3
+    for sample in samples:
+        features = (1.0, sample.raw_gaze_x, sample.yaw_degrees / 30.0)
+        for row in range(3):
+            rhs[row] += features[row] * sample.target_x
+            for column in range(3):
+                normal[row][column] += features[row] * features[column]
+    return _solve_3x3(normal, rhs)
+
+
+def _predict_target(
+    sample: CalibrationSample, coefficients: tuple[float, float, float]
+) -> float:
+    intercept, gaze_gain, scaled_yaw_gain = coefficients
+    return (
+        intercept
+        + gaze_gain * sample.raw_gaze_x
+        + scaled_yaw_gain * (sample.yaw_degrees / 30.0)
+    )
+
+
+def _root_mean_square_error(
+    samples: Sequence[CalibrationSample], coefficients: tuple[float, float, float]
+) -> float:
+    squared_error = sum(
+        (_predict_target(sample, coefficients) - sample.target_x) ** 2
+        for sample in samples
+    )
+    return math.sqrt(squared_error / len(samples))
 
 
 def _solve_3x3(matrix: list[list[float]], vector: list[float]) -> tuple[float, float, float]:
@@ -499,7 +528,8 @@ def main() -> None:
         calibration.save(args.calibration_profile)
         print(
             f"Saved {calibration.sample_count} calibration samples "
-            f"(fit RMSE {calibration.rmse:.4f}) to {args.calibration_profile}"
+            f"(fit RMSE {calibration.rmse:.4f}, leave-one-out RMSE "
+            f"{calibration.validation_rmse:.4f}) to {args.calibration_profile}"
         )
         return
 
